@@ -1,52 +1,46 @@
-name: Build & Sign .vtlx Release
+name: Release plugin
 
 on:
   push:
-    tags:
-      - "v*.*.*"
+    tags: ["v*.*.*"]
 
 permissions:
   contents: write
 
+concurrency: release-${{ github.ref }}
+
 jobs:
   release:
+    if: github.event.repository.visibility == 'public' && github.repository_owner == 'Vantaloom'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vantaloom-official-plugins/${{ github.event.repository.name }}
     steps:
-      - name: Checkout Vantaloom SDK & Tools
-        uses: actions/checkout@v4
-        with:
-          repository: Vantaloom/Vantaloom
-          path: Vantaloom-ui
-      - name: Checkout Plugin Repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           path: vantaloom-official-plugins/${{ github.event.repository.name }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Vantaloom/plugin-sdk
+          ref: c0034db9be0e17a20ba4d22e7e11df79d291a51c
+          path: Vantaloom-ui
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.x"
-      - name: Build vtlx-pack CLI
-        run: |
-          cd Vantaloom-ui/tools/vtlx-pack
-          GOWORK=off CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/vtlx-pack" .
-      - name: Cross-compile & Pack per-platform .vtlx (Zero CGO)
+          cache-dependency-path: vantaloom-official-plugins/*/go.sum
+      - name: Test and build this plugin
+        run: python3 ../../Vantaloom-ui/release.py build "$GITHUB_REF_NAME" "$RUNNER_TEMP/plugin"
+      - name: Sign and verify each platform
         env:
-          CGO_ENABLED: "0"
           VTLX_SIGNING_PRIVATE_KEY: ${{ secrets.VTLX_SIGNING_PRIVATE_KEY }}
+        run: python3 ../../Vantaloom-ui/release.py pack "$GITHUB_REF_NAME" "$RUNNER_TEMP/plugin"
+      - name: Publish the manifest and six separate packages
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cd "vantaloom-official-plugins/${GITHUB_REPOSITORY#*/}"
-          mkdir -p dist/out
-          for target in "windows amd64 .exe" "linux amd64 " "linux arm64 " "darwin arm64 " "darwin amd64 "; do
-            set -- $target
-            os="$1"; arch="$2"; ext="${3:-}"
-            stage="dist/stage-${os}-${arch}"
-            rm -rf "$stage"
-            mkdir -p "$stage/bin/${os}-${arch}"
-            GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "$stage/bin/${os}-${arch}/plugin${ext}" .
-            cp plugin.json LICENSE "$stage/"
-            if [ -d web ]; then cp -r web "$stage/web"; fi
-            "$RUNNER_TEMP/vtlx-pack" pack -src "$stage" -out "dist/out/${GITHUB_REPOSITORY#*/}-${GITHUB_REF_NAME}-${os}-${arch}.vtlx" -priv "$VTLX_SIGNING_PRIVATE_KEY"
-          done
-      - name: Upload GitHub Release Assets
-        uses: softprops/action-gh-release@v2
-        with:
-          files: vantaloom-official-plugins/${{ github.event.repository.name }}/dist/out/*.vtlx
+          gh release create "$GITHUB_REF_NAME" --verify-tag --repo "$GITHUB_REPOSITORY" \
+            --title "$(jq -r .name plugin.json) $GITHUB_REF_NAME" \
+            --notes "$(jq -r .description plugin.json)" "$RUNNER_TEMP/plugin/out/"*
