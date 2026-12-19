@@ -289,6 +289,19 @@ func main() {
 			return true, acctKey, hubEP, mid, jevAvailable, models
 		}
 
+		// Hub only issues signed sessions to an online, registered machine.
+		onlineMachine := func(ctx context.Context, endpoint string) string {
+			res, err := fleet.GetFleetSnapshot(ctx, connect.NewRequest(&loomnetv1.GetFleetSnapshotRequest{}))
+			if err != nil {
+				return ""
+			}
+			hub := res.Msg.GetSnapshot().GetHub()
+			if !hub.GetLoggedIn() || !hub.GetConnected() || strings.TrimRight(hub.GetHubEndpoint(), "/") != endpoint {
+				return ""
+			}
+			return hub.GetMachineId()
+		}
+
 		forwardSignedOfficial := func(w http.ResponseWriter, r *http.Request, hubPath string, body []byte, isStream bool) {
 			ok, acctKey, endpoint, _ := probeLocalAccount(r.Context())
 			if !ok {
@@ -301,13 +314,9 @@ func main() {
 			ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 			defer cancel()
 			for {
-				res, err := fleet.GetFleetSnapshot(ctx, connect.NewRequest(&loomnetv1.GetFleetSnapshotRequest{}))
-				if err == nil {
-					hub := res.Msg.GetSnapshot().GetHub()
-					if hub.GetLoggedIn() && hub.GetConnected() && strings.TrimRight(hub.GetHubEndpoint(), "/") == endpoint && hub.GetMachineId() != "" {
-						machineID = hub.GetMachineId()
-						break
-					}
+				machineID = onlineMachine(ctx, endpoint)
+				if machineID != "" {
+					break
 				}
 				select {
 				case <-ctx.Done():
@@ -353,6 +362,16 @@ func main() {
 			w.Header().Set("Content-Type", "application/json")
 			if !ok {
 				_ = json.NewEncoder(w).Encode(map[string]any{"available": false})
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 800*time.Millisecond)
+			defer cancel()
+			if onlineMachine(ctx, hubEP) == "" {
+				// Search uses the account directly, without a signed machine session.
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"available": true, "hubEndpoint": hubEP, "searchUrl": kernelBase + "/official.vmh/search",
+					"jevAvailable": false, "models": []vmhModel{},
+				})
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
