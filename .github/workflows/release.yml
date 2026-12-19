@@ -1,0 +1,39 @@
+name: Build & Sign .vtlx Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+      - name: Cross-compile & Pack per-platform .vtlx (Zero CGO)
+        env:
+          CGO_ENABLED: "0"
+          VTLX_SIGNING_PRIVATE_KEY: ${{ secrets.VTLX_SIGNING_PRIVATE_KEY }}
+        run: |
+          mkdir -p dist/out
+          for target in "windows amd64 .exe" "linux amd64 " "linux arm64 " "darwin arm64 " "darwin amd64 "; do
+            set -- $target
+            os="$1"; arch="$2"; ext="${3:-}"
+            stage="dist/stage-${os}-${arch}"
+            rm -rf "$stage"
+            mkdir -p "$stage/bin/${os}-${arch}"
+            GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "$stage/bin/${os}-${arch}/plugin${ext}" .
+            cp plugin.json LICENSE "$stage/"
+            if [ -d web ]; then cp -r web "$stage/web"; fi
+            vtlx-pack pack -src "$stage" -out "dist/out/${GITHUB_REPOSITORY#*/}-${GITHUB_REF_NAME}-${os}-${arch}.vtlx"
+          done
+      - name: Upload GitHub Release Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/out/*.vtlx

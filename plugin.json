@@ -1,0 +1,25 @@
+{
+  "id": "official.vmh",
+  "name": "VMH 官方云端聚合包",
+  "version": "1.0.0",
+  "publisher": "Vantaloom",
+  "official": true,
+  "defaultEnabled": true,
+  "category": "channel",
+  "summary": "登录 Hub 后自动挂载 VMH 模型聚合渠道、云端联网搜索与 JEV 风险判官",
+  "description": "连接 Vantaloom Hub 官方订阅云端能力包：安装启用并登录 Hub 账号后，自动在模型网关注入 VMH 官方聚合渠道、在联网搜索注入 VMH 云端搜索、在 JEV 风险评估注入云端判官模型；停用、卸载或退出账号后立即撤下且绝不静默回退。",
+  "hue": 216,
+  "hasSettings": true,
+  "inject": ["account"],
+  "routes": [
+    "/internal/vmh/",
+    "/official.vmh/"
+  ],
+  "provides": [
+    "vmh.cloud"
+  ],
+  "permissions": ["network", "model"],
+  "frontend": {
+    "entry": "web/index.mjs"
+  }
+}
