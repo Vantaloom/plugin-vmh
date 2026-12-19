@@ -11,6 +11,7 @@
   "hue": 216,
   "hasSettings": true,
   "inject": ["account"],
+  "optionalInject": ["loomnet"],
   "routes": [
     "/internal/vmh/",
     "/official.vmh/"

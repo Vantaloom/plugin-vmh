@@ -20,13 +20,16 @@ import (
 	"sync"
 	"time"
 
+	"connectrpc.com/connect"
+	loomnetv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
+	"vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1/loomnetv1connect"
 	"vantaloom.dev/sdk/go/plugin"
 	"vantaloom.dev/sdk/go/transport"
 )
 
 const (
-	vmhRuntimeUA     = "vantaloom/1.0.0"
-	catalogCacheTTL  = 25 * time.Second
+	vmhRuntimeUA    = "vantaloom/1.0.0"
+	catalogCacheTTL = 25 * time.Second
 )
 
 type vmhModel struct {
@@ -93,6 +96,7 @@ func main() {
 		acctClient := env.CapabilityClient("account")
 		kernelBase := strings.TrimRight(env.KernelURL, "/")
 		state := &vmhStateCache{}
+		fleet := loomnetv1connect.NewLoomNetServiceClient(env.CapabilityClient("loomnet"), kernelBase, transport.DefaultConnectOptions()...)
 
 		doHubEnvelope := func(ctx context.Context, payload map[string]any) (*http.Response, error) {
 			raw, _ := json.Marshal(payload)
@@ -286,15 +290,31 @@ func main() {
 		}
 
 		forwardSignedOfficial := func(w http.ResponseWriter, r *http.Request, hubPath string, body []byte, isStream bool) {
-			ok, acctKey, _, machineID := probeLocalAccount(r.Context())
+			ok, acctKey, endpoint, _ := probeLocalAccount(r.Context())
 			if !ok {
 				state.invalidateAll()
 				http.Error(w, `{"error":"not signed in to Vantaloom Hub"}`, http.StatusUnauthorized)
 				return
 			}
-			if machineID == "" {
-				http.Error(w, `{"error":"local machine identity missing"}`, http.StatusFailedDependency)
-				return
+			// The first login may still be registering the machine with Hub.
+			var machineID string
+			ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+			defer cancel()
+			for {
+				res, err := fleet.GetFleetSnapshot(ctx, connect.NewRequest(&loomnetv1.GetFleetSnapshotRequest{}))
+				if err == nil {
+					hub := res.Msg.GetSnapshot().GetHub()
+					if hub.GetLoggedIn() && hub.GetConnected() && strings.TrimRight(hub.GetHubEndpoint(), "/") == endpoint && hub.GetMachineId() != "" {
+						machineID = hub.GetMachineId()
+						break
+					}
+				}
+				select {
+				case <-ctx.Done():
+					http.Error(w, `{"error":"请检查多机互联插件和 Hub 设备连接"}`, http.StatusFailedDependency)
+					return
+				case <-time.After(250 * time.Millisecond):
+				}
 			}
 			for attempt := 0; attempt < 2; attempt++ {
 				sess, errCode, errBody, err := acquireSession(r.Context(), acctKey, machineID, attempt > 0)
