@@ -12,15 +12,28 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout Vantaloom SDK & Tools
+        uses: actions/checkout@v4
+        with:
+          repository: Vantaloom/Vantaloom
+          path: Vantaloom-ui
+      - name: Checkout Plugin Repository
+        uses: actions/checkout@v4
+        with:
+          path: vantaloom-official-plugins/${{ github.event.repository.name }}
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25.x"
+          go-version: "1.26.x"
+      - name: Build vtlx-pack CLI
+        run: |
+          cd Vantaloom-ui/tools/vtlx-pack
+          GOWORK=off CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/vtlx-pack" .
       - name: Cross-compile & Pack per-platform .vtlx (Zero CGO)
         env:
           CGO_ENABLED: "0"
           VTLX_SIGNING_PRIVATE_KEY: ${{ secrets.VTLX_SIGNING_PRIVATE_KEY }}
         run: |
+          cd "vantaloom-official-plugins/${GITHUB_REPOSITORY#*/}"
           mkdir -p dist/out
           for target in "windows amd64 .exe" "linux amd64 " "linux arm64 " "darwin arm64 " "darwin amd64 "; do
             set -- $target
@@ -31,9 +44,9 @@ jobs:
             GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "$stage/bin/${os}-${arch}/plugin${ext}" .
             cp plugin.json LICENSE "$stage/"
             if [ -d web ]; then cp -r web "$stage/web"; fi
-            vtlx-pack pack -src "$stage" -out "dist/out/${GITHUB_REPOSITORY#*/}-${GITHUB_REF_NAME}-${os}-${arch}.vtlx"
+            "$RUNNER_TEMP/vtlx-pack" pack -src "$stage" -out "dist/out/${GITHUB_REPOSITORY#*/}-${GITHUB_REF_NAME}-${os}-${arch}.vtlx" -priv "$VTLX_SIGNING_PRIVATE_KEY"
           done
       - name: Upload GitHub Release Assets
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/out/*.vtlx
+          files: vantaloom-official-plugins/${{ github.event.repository.name }}/dist/out/*.vtlx

@@ -24,7 +24,10 @@ import (
 	"vantaloom.dev/sdk/go/transport"
 )
 
-const vmhRuntimeUA = "vantaloom/1.0.0"
+const (
+	vmhRuntimeUA     = "vantaloom/1.0.0"
+	catalogCacheTTL  = 25 * time.Second
+)
 
 type vmhModel struct {
 	ID            string `json:"id"`
@@ -36,6 +39,7 @@ type vmhModel struct {
 }
 
 type vmhSignedSession struct {
+	accountKey string
 	sessionID  string
 	secret     []byte
 	machineID  string
@@ -43,9 +47,26 @@ type vmhSignedSession struct {
 	expiresAt  time.Time
 }
 
-type sessionManager struct {
+type cachedCatalogEntry struct {
+	accountKey   string
+	hubEndpoint  string
+	machineID    string
+	jevAvailable bool
+	models       []vmhModel
+	expiresAt    time.Time
+}
+
+type vmhStateCache struct {
 	mu      sync.Mutex
-	current *vmhSignedSession
+	session *vmhSignedSession
+	catalog *cachedCatalogEntry
+}
+
+func (c *vmhStateCache) invalidateAll() {
+	c.mu.Lock()
+	c.session = nil
+	c.catalog = nil
+	c.mu.Unlock()
 }
 
 func signVMHHeaders(sess *vmhSignedSession, method, hubPath string, body []byte) map[string]string {
@@ -71,33 +92,69 @@ func main() {
 	plugin.Run("official.vmh", func(env plugin.RuntimeEnv, _ *plugin.Scope, mux *http.ServeMux) error {
 		acctClient := env.CapabilityClient("account")
 		kernelBase := strings.TrimRight(env.KernelURL, "/")
-		sessMgr := &sessionManager{}
+		state := &vmhStateCache{}
+
+		doHubEnvelope := func(ctx context.Context, payload map[string]any) (*http.Response, error) {
+			raw, _ := json.Marshal(payload)
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, kernelBase+"/internal/account/hub-forward", bytes.NewReader(raw))
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := acctClient.Do(req)
+			if err == nil && resp != nil && resp.StatusCode == http.StatusUnauthorized {
+				state.invalidateAll()
+			}
+			return resp, err
+		}
 
 		callHubForward := func(ctx context.Context, method, path string, headers map[string]string, body json.RawMessage, stream bool) (*http.Response, error) {
-			payload, _ := json.Marshal(map[string]any{
+			return doHubEnvelope(ctx, map[string]any{
 				"method":  method,
 				"path":    path,
 				"headers": headers,
 				"body":    body,
 				"stream":  stream,
 			})
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, kernelBase+"/internal/account/hub-forward", bytes.NewReader(payload))
-			if err != nil {
-				return nil, err
-			}
-			req.Header.Set("Content-Type", "application/json")
-			return acctClient.Do(req)
 		}
 
-		acquireSession := func(ctx context.Context, machineID string, forceRefresh bool) (*vmhSignedSession, int, []byte, error) {
+		probeLocalAccount := func(ctx context.Context) (signedIn bool, accountKey, hubEndpoint, machineID string) {
+			pCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+			defer cancel()
+			resp, err := doHubEnvelope(pCtx, map[string]any{"localCheckOnly": true})
+			if err != nil || resp == nil {
+				return false, "", "", ""
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var doc struct {
+					SignedIn    bool   `json:"signedIn"`
+					UserID      string `json:"userId"`
+					HubEndpoint string `json:"hubEndpoint"`
+					MachineID   string `json:"machineId"`
+				}
+				if json.NewDecoder(resp.Body).Decode(&doc) == nil && doc.SignedIn {
+					ep := strings.TrimRight(strings.TrimSpace(doc.HubEndpoint), "/")
+					uid := strings.TrimSpace(doc.UserID)
+					return true, ep + "|" + uid, ep, strings.TrimSpace(doc.MachineID)
+				}
+			}
+			return false, "", "", ""
+		}
+
+		acquireSession := func(ctx context.Context, accountKey, machineID string, forceRefresh bool) (*vmhSignedSession, int, []byte, error) {
 			now := time.Now()
-			sessMgr.mu.Lock()
-			if !forceRefresh && sessMgr.current != nil && sessMgr.current.machineID == machineID && now.Before(sessMgr.current.renewAfter) && now.Before(sessMgr.current.expiresAt) {
-				cur := sessMgr.current
-				sessMgr.mu.Unlock()
+			state.mu.Lock()
+			if !forceRefresh && state.session != nil &&
+				state.session.accountKey == accountKey &&
+				state.session.machineID == machineID &&
+				now.Before(state.session.renewAfter) &&
+				now.Before(state.session.expiresAt) {
+				cur := state.session
+				state.mu.Unlock()
 				return cur, 0, nil, nil
 			}
-			sessMgr.mu.Unlock()
+			state.mu.Unlock()
 
 			reqRaw, _ := json.Marshal(map[string]string{
 				"machineId": machineID,
@@ -126,35 +183,55 @@ func main() {
 				return nil, http.StatusBadGateway, respBytes, nil
 			}
 			next := &vmhSignedSession{
+				accountKey: accountKey,
 				sessionID:  parsed.SessionID,
 				secret:     secBytes,
 				machineID:  machineID,
 				renewAfter: parsed.RenewAfter,
 				expiresAt:  parsed.ExpiresAt,
 			}
-			sessMgr.mu.Lock()
-			sessMgr.current = next
-			sessMgr.mu.Unlock()
+			state.mu.Lock()
+			state.session = next
+			state.mu.Unlock()
 			return next, http.StatusOK, nil, nil
 		}
 
-		checkSignedIn := func(ctx context.Context) (signedIn bool, hubEndpoint, machineID string, jevAvailable bool, models []vmhModel) {
-			cCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			defer cancel()
-			resp, err := callHubForward(cCtx, http.MethodGet, "/api/auth/me", nil, nil, false)
-			if err != nil {
-				return false, "", "", false, nil
+		resolveStatusAndCatalog := func(ctx context.Context) (signedIn bool, accountKey, hubEndpoint, machineID string, jevAvailable bool, models []vmhModel) {
+			okLocal, acctKey, hubEP, mid := probeLocalAccount(ctx)
+			if !okLocal {
+				state.invalidateAll()
+				return false, "", "", "", false, nil
 			}
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				return false, "", "", false, nil
-			}
-			hubEP := resp.Header.Get("X-Vantaloom-Hub-Endpoint")
-			mid := resp.Header.Get("X-Vantaloom-Machine-Id")
 
+			now := time.Now()
+			state.mu.Lock()
+			if state.catalog != nil && state.catalog.accountKey == acctKey && now.Before(state.catalog.expiresAt) {
+				cached := *state.catalog
+				modelsCopy := append([]vmhModel(nil), cached.models...)
+				state.mu.Unlock()
+				resolvedMid := mid
+				if resolvedMid == "" {
+					resolvedMid = cached.machineID
+				}
+				return true, acctKey, cached.hubEndpoint, resolvedMid, cached.jevAvailable, modelsCopy
+			}
+			state.mu.Unlock()
+
+			cCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+			defer cancel()
 			catResp, cErr := callHubForward(cCtx, http.MethodGet, "/api/official/catalog", nil, nil, false)
-			if cErr == nil {
+			if cErr == nil && catResp != nil {
 				defer catResp.Body.Close()
+				if catResp.StatusCode == http.StatusUnauthorized {
+					state.invalidateAll()
+					return false, "", "", "", false, nil
+				}
+				if mid == "" {
+					mid = catResp.Header.Get("X-Vantaloom-Machine-Id")
+				}
+				if hubEP == "" {
+					hubEP = catResp.Header.Get("X-Vantaloom-Hub-Endpoint")
+				}
 				if catResp.StatusCode == http.StatusOK {
 					var cat struct {
 						Jev struct {
@@ -194,12 +271,24 @@ func main() {
 					}
 				}
 			}
-			return true, hubEP, mid, jevAvailable, models
+
+			state.mu.Lock()
+			state.catalog = &cachedCatalogEntry{
+				accountKey:   acctKey,
+				hubEndpoint:  hubEP,
+				machineID:    mid,
+				jevAvailable: jevAvailable,
+				models:       append([]vmhModel(nil), models...),
+				expiresAt:    time.Now().Add(catalogCacheTTL),
+			}
+			state.mu.Unlock()
+			return true, acctKey, hubEP, mid, jevAvailable, models
 		}
 
 		forwardSignedOfficial := func(w http.ResponseWriter, r *http.Request, hubPath string, body []byte, isStream bool) {
-			ok, _, machineID, _, _ := checkSignedIn(r.Context())
+			ok, acctKey, _, machineID := probeLocalAccount(r.Context())
 			if !ok {
+				state.invalidateAll()
 				http.Error(w, `{"error":"not signed in to Vantaloom Hub"}`, http.StatusUnauthorized)
 				return
 			}
@@ -208,7 +297,7 @@ func main() {
 				return
 			}
 			for attempt := 0; attempt < 2; attempt++ {
-				sess, errCode, errBody, err := acquireSession(r.Context(), machineID, attempt > 0)
+				sess, errCode, errBody, err := acquireSession(r.Context(), acctKey, machineID, attempt > 0)
 				if err != nil {
 					http.Error(w, err.Error(), http.StatusBadGateway)
 					return
@@ -240,7 +329,7 @@ func main() {
 		}
 
 		writeStatus := func(w http.ResponseWriter, r *http.Request) {
-			ok, hubEP, _, jevAvail, models := checkSignedIn(r.Context())
+			ok, _, hubEP, _, jevAvail, models := resolveStatusAndCatalog(r.Context())
 			w.Header().Set("Content-Type", "application/json")
 			if !ok {
 				_ = json.NewEncoder(w).Encode(map[string]any{"available": false})
