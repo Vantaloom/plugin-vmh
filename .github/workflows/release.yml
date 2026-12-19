@@ -23,8 +23,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          repository: Vantaloom/plugin-sdk
-          ref: c0034db9be0e17a20ba4d22e7e11df79d291a51c
+          repository: Vantaloom/Vantaloom-plugins
+          ref: c40f338da412fe7d6631a8dc3f08c789496a5cd5
           path: Vantaloom-ui
           persist-credentials: false
       - uses: actions/setup-go@v5
