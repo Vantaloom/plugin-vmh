@@ -1,17 +1,26 @@
 {
   "id": "official.vmh",
-  "name": "VMH 官方云端聚合包",
-  "version": "1.0.0",
+  "name": "VMH 云端聚合",
+  "version": "1.0.1",
+  "api": "1.0",
   "publisher": "Vantaloom",
   "official": true,
-  "defaultEnabled": true,
   "category": "channel",
-  "summary": "登录 Hub 后自动挂载 VMH 模型聚合渠道、云端联网搜索与 JEV 风险判官",
-  "description": "连接 Vantaloom Hub 官方订阅云端能力包：安装启用并登录 Hub 账号后，自动在模型网关注入 VMH 官方聚合渠道、在联网搜索注入 VMH 云端搜索、在 JEV 风险评估注入云端判官模型；停用、卸载或退出账号后立即撤下且绝不静默回退。",
+  "summary": "登录 Hub 后使用 VMH 的模型、联网搜索和风险判断",
+  "description": "登录 Hub 账号后，模型网关里多出 VMH 渠道，联网搜索和语义护栏也能选用 VMH。停用、卸载或退出账号后立即撤下。",
+  "permissions": [
+    "network",
+    "model"
+  ],
+  "defaultEnabled": true,
   "hue": 216,
   "hasSettings": true,
-  "inject": ["account"],
-  "optionalInject": ["loomnet"],
+  "inject": [
+    "account"
+  ],
+  "optionalInject": [
+    "loomnet"
+  ],
   "routes": [
     "/internal/vmh/",
     "/official.vmh/"
@@ -19,7 +28,6 @@
   "provides": [
     "vmh.cloud"
   ],
-  "permissions": ["network", "model"],
   "frontend": {
     "entry": "web/index.mjs"
   }

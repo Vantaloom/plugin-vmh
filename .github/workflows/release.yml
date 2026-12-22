@@ -1,4 +1,4 @@
-name: Release plugin
+name: Release
 
 on:
   push:
@@ -6,41 +6,10 @@ on:
 
 permissions:
   contents: write
-
-concurrency: release-${{ github.ref }}
+  id-token: write
 
 jobs:
   release:
-    if: github.event.repository.visibility == 'public' && github.repository_owner == 'Vantaloom'
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: vantaloom-official-plugins/${{ github.event.repository.name }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: vantaloom-official-plugins/${{ github.event.repository.name }}
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: Vantaloom/Vantaloom-plugins
-          ref: plugin-sdk
-          path: Vantaloom-ui
-          persist-credentials: false
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.26.x"
-          cache-dependency-path: vantaloom-official-plugins/*/go.sum
-      - name: Test and build this plugin
-        run: python3 ../../Vantaloom-ui/release.py build "$GITHUB_REF_NAME" "$RUNNER_TEMP/plugin"
-      - name: Sign and verify each platform
-        env:
-          VTLX_SIGNING_PRIVATE_KEY: ${{ secrets.VTLX_SIGNING_PRIVATE_KEY }}
-        run: python3 ../../Vantaloom-ui/release.py pack "$GITHUB_REF_NAME" "$RUNNER_TEMP/plugin"
-      - name: Publish the manifest and six separate packages
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --repo "$GITHUB_REPOSITORY" \
-            --title "$(jq -r .name plugin.json) $GITHUB_REF_NAME" \
-            --notes "$(jq -r .description plugin.json)" "$RUNNER_TEMP/plugin/out/"*
+    uses: Vantaloom/Vantaloom-plugins/.github/workflows/release-plugin.yml@plugin-sdk
+    secrets:
+      VTLX_SIGNING_PRIVATE_KEY: ${{ secrets.VTLX_SIGNING_PRIVATE_KEY }}
