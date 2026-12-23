@@ -8,6 +8,13 @@
   "category": "channel",
   "summary": "登录 Hub 后使用 VMH 的模型、联网搜索和风险判断",
   "description": "登录 Hub 账号后，模型网关里多出 VMH 渠道，联网搜索和语义护栏也能选用 VMH。停用、卸载或退出账号后立即撤下。",
+  "translations": {
+    "en": {
+      "name": "VMH",
+      "summary": "VMH models, web search and risk checks with a Hub account",
+      "description": "Sign in with a Hub account, and the model gateway gets VMH channels, with web search and the semantic guardrail able to use VMH too. They go away as soon as you turn it off, uninstall it or sign out."
+    }
+  },
   "permissions": [
     "network",
     "model"
